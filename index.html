@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>TV配置シミュレーター (WebXR)</title>
+<style>
+  :root { --bg:#111317; --panel:#1b1e24; --line:#2c313a; --text:#e9ecf1; --sub:#9aa3b2; --accent:#4f8cff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif; }
+  #view { position:relative; width:100%; height:46vh; }
+  #view canvas { display:block; width:100%; height:100%; touch-action:none; }
+  #setup { padding:14px 16px 28px; }
+  h1 { font-size:17px; margin:0 0 12px; }
+  .row { margin:12px 0; }
+  .row label { display:flex; justify-content:space-between; align-items:center; font-size:14px; margin-bottom:6px; }
+  .row label small { color:var(--sub); font-size:11px; }
+  .pair { display:flex; gap:10px; align-items:center; }
+  .pair input[type=range] { flex:1; accent-color:var(--accent); }
+  .pair input[type=number] { width:76px; padding:8px; font-size:16px; border-radius:8px;
+    border:1px solid var(--line); background:var(--panel); color:var(--text); text-align:right; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .seg button { flex:1; padding:9px 0; background:var(--panel); color:var(--sub); border:0; font-size:14px; }
+  .seg button.on { background:var(--accent); color:#fff; }
+  .chk { display:flex; align-items:center; gap:8px; font-size:14px; }
+  .dims { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px;
+    font-size:13px; line-height:1.7; color:var(--sub); }
+  .dims b { color:var(--text); font-weight:600; }
+  .big { width:100%; padding:15px; margin-top:14px; font-size:17px; font-weight:700; border:0;
+    border-radius:12px; background:var(--accent); color:#fff; }
+  .big:disabled { background:#3a3f49; color:#8a92a0; }
+  .note { font-size:12px; color:var(--sub); margin-top:10px; line-height:1.6; }
+  .warn { color:#ffb454; }
+
+  /* AR overlay (shown only during the AR session) */
+  #overlay { display:none; position:fixed; inset:0; pointer-events:none; color:#fff; }
+  body.ar #overlay { display:block; }
+  body.ar #setup, body.ar #view { visibility:hidden; }
+  #overlay .ui { pointer-events:auto; }
+  #msg { position:absolute; top:max(14px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+    background:rgba(0,0,0,.6); padding:8px 14px; border-radius:20px; font-size:14px; white-space:nowrap; }
+  #arDims { position:absolute; top:calc(max(14px,env(safe-area-inset-top)) + 44px); left:50%; transform:translateX(-50%);
+    background:rgba(0,0,0,.45); padding:6px 12px; border-radius:12px; font-size:12px; text-align:center; line-height:1.5; }
+  #arBar { position:absolute; left:0; right:0; bottom:0; padding:10px 10px max(14px,env(safe-area-inset-bottom));
+    background:linear-gradient(transparent, rgba(0,0,0,.7) 30%); display:flex; flex-direction:column; gap:8px; }
+  .arRow { display:flex; gap:8px; justify-content:center; align-items:center; }
+  .arRow button { min-width:46px; height:44px; padding:0 12px; border:0; border-radius:22px;
+    background:rgba(255,255,255,.92); color:#111; font-size:15px; font-weight:600; }
+  .arRow button.exit { background:#ff5a5a; color:#fff; }
+  .arRow .val { min-width:84px; text-align:center; font-size:15px; font-weight:700; text-shadow:0 1px 3px #000; }
+  .arRow .lbl { font-size:12px; opacity:.85; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+
+<div id="view"></div>
+
+<div id="setup">
+  <h1>📺 テレビ配置シミュレーター</h1>
+
+  <div class="row">
+    <label>画面サイズ <small>インチ (16:9)</small></label>
+    <div class="pair">
+      <input type="range" id="inchR" min="20" max="100" step="1">
+      <input type="number" id="inchN" min="20" max="120" step="1" inputmode="numeric">
+    </div>
+  </div>
+
+  <div class="row">
+    <label>脚の高さ <small>置く面 〜 画面(パネル)下端, cm</small></label>
+    <div class="pair">
+      <input type="range" id="legR" min="0" max="40" step="0.5">
+      <input type="number" id="legN" min="0" max="100" step="0.5" inputmode="decimal">
+    </div>
+  </div>
+
+  <div class="row">
+    <label>脚のタイプ</label>
+    <div class="seg" id="legType">
+      <button data-v="feet">両端</button>
+      <button data-v="center">センター</button>
+      <button data-v="none">脚なし</button>
+    </div>
+  </div>
+
+  <div class="row">
+    <label>仮想テレビ台 <small>0 = 実物の台の上に置く, cm</small></label>
+    <div class="pair">
+      <input type="range" id="standR" min="0" max="80" step="1">
+      <input type="number" id="standN" min="0" max="120" step="1" inputmode="numeric">
+    </div>
+  </div>
+
+  <div class="row chk"><input type="checkbox" id="screenOn"><label for="screenOn" style="margin:0">画面を点灯表示</label></div>
+
+  <div class="dims" id="dims"></div>
+
+  <button class="big" id="arBtn" disabled>確認中…</button>
+  <div class="note" id="support"></div>
+</div>
+
+<div id="overlay">
+  <div id="msg" class="ui">床を探しています…</div>
+  <div id="arDims" class="ui"></div>
+  <div id="arBar" class="ui">
+    <div class="arRow">
+      <span class="lbl">サイズ</span>
+      <button id="inchDown">－</button><span class="val" id="inchVal"></span><button id="inchUp">＋</button>
+      <span class="lbl">脚</span>
+      <button id="legDown">－</button><span class="val" id="legVal" style="min-width:60px"></span><button id="legUp">＋</button>
+    </div>
+    <div class="arRow">
+      <button id="rotL">⟲ 15°</button>
+      <button id="faceMe">正面へ</button>
+      <button id="rotR">⟳ 15°</button>
+      <button id="exitAR" class="exit">終了</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { USDZExporter } from 'three/addons/exporters/USDZExporter.js';
+
+const $ = (id) => document.getElementById(id);
+
+// ---------- state ----------
+const STD_SIZES = [24, 32, 40, 43, 48, 50, 55, 58, 65, 70, 75, 77, 83, 85, 98, 100];
+const saved = JSON.parse(localStorage.getItem('tvsim') || 'null');
+const state = Object.assign({ inch: 55, leg: 8, legType: 'feet', stand: 0, screenOn: true }, saved || {});
+
+function dims(s) {
+  const diag = s.inch * 0.0254;
+  const k = Math.hypot(16, 9);
+  const sw = diag * 16 / k, sh = diag * 9 / k;          // visible screen (m)
+  const bezel = 0.006 + s.inch * 0.00004;
+  const pw = sw + bezel * 2, ph = sh + bezel * 2;         // panel outer (m)
+  const legH = s.legType === 'none' ? 0 : s.leg / 100;
+  const standH = s.stand / 100;
+  return { sw, sh, pw, ph, legH, standH, bottom: standH + legH, top: standH + legH + ph };
+}
+const cm = (m) => (m * 100).toFixed(1);
+
+// ---------- three.js ----------
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const previewBg = new THREE.Color(0x1d2129);
+scene.background = previewBg;
+
+const camera = new THREE.PerspectiveCamera(50, 1, 0.01, 50);
+camera.position.set(1.2, 1.3, 2.6);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.minDistance = 0.5; controls.maxDistance = 8;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.4));
+
+// preview-only floor & grid
+const previewFloor = new THREE.Group();
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 10),
+  new THREE.MeshStandardMaterial({ color: 0x30353f, roughness: 1 }));
+floorMesh.rotation.x = -Math.PI / 2; floorMesh.receiveShadow = true;
+const grid = new THREE.GridHelper(10, 100, 0x4a5262, 0x3a404c); grid.position.y = 0.001;
+previewFloor.add(floorMesh, grid);
+scene.add(previewFloor);
+
+// root = placed object (position/rotation set by AR placement)
+const root = new THREE.Group();
+scene.add(root);
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(1.2, 3, 2.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2, near: 0.1, far: 8 });
+sun.shadow.bias = -0.0005;
+root.add(sun, sun.target);
+const shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.ShadowMaterial({ opacity: 0.35 }));
+shadowPlane.rotation.x = -Math.PI / 2; shadowPlane.position.y = 0.002; shadowPlane.receiveShadow = true;
+root.add(shadowPlane);
+
+let tv = null;
+
+function screenTexture(s, d) {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 576;
+  const g = c.getContext('2d');
+  const sky = g.createLinearGradient(0, 0, 0, 576);
+  sky.addColorStop(0, '#1b2f66'); sky.addColorStop(0.55, '#4a6fc0'); sky.addColorStop(1, '#f2a65a');
+  g.fillStyle = sky; g.fillRect(0, 0, 1024, 576);
+  g.fillStyle = '#ffd98a'; g.beginPath(); g.arc(700, 380, 60, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#2b2440';
+  g.beginPath(); g.moveTo(0, 576); g.lineTo(0, 400); g.lineTo(220, 300); g.lineTo(420, 420);
+  g.lineTo(620, 330); g.lineTo(860, 440); g.lineTo(1024, 360); g.lineTo(1024, 576); g.fill();
+  g.fillStyle = 'rgba(255,255,255,.92)';
+  g.font = 'bold 72px sans-serif'; g.fillText(`${s.inch}V`, 44, 104);
+  g.font = '34px sans-serif'; g.fillText(`${cm(d.sw)} × ${cm(d.sh)} cm`, 48, 154);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function buildTV(s) {
+  const d = dims(s);
+  const g = new THREE.Group();
+  const body = new THREE.MeshStandardMaterial({ color: 0x121216, roughness: 0.45, metalness: 0.3 });
+  const metal = new THREE.MeshStandardMaterial({ color: 0x3a3b40, roughness: 0.3, metalness: 0.7 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x8b6b4c, roughness: 0.8 });
+  const box = (w, h, dp, mat, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, dp), mat);
+    m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; g.add(m); return m;
+  };
+
+  // virtual TV stand
+  if (d.standH > 0) box(Math.max(d.pw + 0.2, 0.6), d.standH, 0.42, wood, 0, d.standH / 2, -0.06);
+
+  // legs
+  const b = d.standH, lh = d.legH;
+  if (s.legType === 'feet' && lh > 0.001) {
+    for (const sx of [-1, 1]) {
+      const x = sx * d.pw * 0.38;
+      box(0.03, lh + 0.06, 0.018, metal, x, b + (lh + 0.06) / 2, 0);
+      box(0.05, 0.012, 0.24, metal, x, b + 0.006, 0.02);
+    }
+  } else if (s.legType === 'center' && lh > 0.001) {
+    box(0.09, lh + 0.12, 0.03, metal, 0, b + (lh + 0.12) / 2, -0.035);
+    box(Math.min(d.pw * 0.42, 0.65), 0.012, 0.26, metal, 0, b + 0.006, 0);
+  }
+
+  // panel
+  const pd = 0.025, y0 = d.bottom;
+  box(d.pw, d.ph, pd, body, 0, y0 + d.ph / 2, 0);
+  box(d.pw * 0.7, d.ph * 0.6, 0.035, body, 0, y0 + d.ph * 0.45, -pd / 2 - 0.0175);
+
+  // screen
+  const scrMat = s.screenOn
+    ? (() => { const t = screenTexture(s, d);
+        return new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0.75, roughness: 0.3 }); })()
+    : new THREE.MeshStandardMaterial({ color: 0x050507, roughness: 0.12, metalness: 0.6 });
+  const scr = new THREE.Mesh(new THREE.PlaneGeometry(d.sw, d.sh), scrMat);
+  scr.position.set(0, y0 + d.ph / 2, pd / 2 + 0.0006);
+  g.add(scr);
+  return g;
+}
+
+function disposeTree(o) {
+  o.traverse((m) => {
+    if (m.geometry) m.geometry.dispose();
+    if (m.material) { m.material.map?.dispose(); m.material.dispose(); }
+  });
+}
+
+function rebuild() {
+  if (tv) { root.remove(tv); disposeTree(tv); }
+  tv = buildTV(state);
+  root.add(tv);
+  const d = dims(state);
+  $('dims').innerHTML =
+    `画面: <b>${cm(d.sw)} × ${cm(d.sh)} cm</b><br>` +
+    `本体(外寸): <b>幅 ${cm(d.pw)} × 高さ ${cm(d.ph)} cm</b>（目安）<br>` +
+    `画面下端の高さ: <b>${cm(d.bottom)} cm</b>　上端: <b>${cm(d.top)} cm</b>` +
+    (d.standH > 0 ? '<br><span style="font-size:11px">※ 高さは床からの値（仮想テレビ台込み）</span>' : '<br><span style="font-size:11px">※ 高さは置いた面からの値</span>');
+  $('inchVal').textContent = `${state.inch}型`;
+  $('legVal').textContent = state.legType === 'none' ? '—' : `${state.leg}cm`;
+  $('arDims').innerHTML = `幅 ${cm(d.pw)}cm ／ 下端 ${cm(d.bottom)}cm ／ 上端 ${cm(d.top)}cm`;
+  if (!renderer.xr.isPresenting) {
+    // keep the whole TV in frame in the preview
+    const target = new THREE.Vector3(0, (d.bottom + d.top) / 2, 0);
+    const dir = camera.position.clone().sub(controls.target).normalize();
+    const dist = Math.max(2.2, d.top * 1.7, d.pw * 1.5);
+    controls.target.copy(target);
+    camera.position.copy(target).addScaledVector(dir, dist);
+  }
+  localStorage.setItem('tvsim', JSON.stringify(state));
+}
+
+// ---------- form ----------
+function bindPair(rId, nId, key, min, max) {
+  const r = $(rId), n = $(nId);
+  const set = (v) => {
+    v = parseFloat(v); if (!isFinite(v)) return;
+    state[key] = Math.min(max, Math.max(min, v));
+    syncForm(); rebuild();
+  };
+  r.addEventListener('input', () => set(r.value));
+  n.addEventListener('change', () => set(n.value));
+}
+function syncForm() {
+  $('inchR').value = state.inch; $('inchN').value = state.inch;
+  $('legR').value = state.leg; $('legN').value = state.leg;
+  $('standR').value = state.stand; $('standN').value = state.stand;
+  $('screenOn').checked = state.screenOn;
+  document.querySelectorAll('#legType button').forEach((b) => b.classList.toggle('on', b.dataset.v === state.legType));
+  $('legR').disabled = $('legN').disabled = state.legType === 'none';
+}
+bindPair('inchR', 'inchN', 'inch', 20, 120);
+bindPair('legR', 'legN', 'leg', 0, 100);
+bindPair('standR', 'standN', 'stand', 0, 120);
+$('screenOn').addEventListener('change', (e) => { state.screenOn = e.target.checked; rebuild(); });
+document.querySelectorAll('#legType button').forEach((b) =>
+  b.addEventListener('click', () => { state.legType = b.dataset.v; syncForm(); rebuild(); }));
+
+// ---------- resize ----------
+function onResize() {
+  if (renderer.xr.isPresenting) return;
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', onResize);
+
+// ---------- WebXR AR ----------
+const reticle = new THREE.Group();
+reticle.matrixAutoUpdate = false; reticle.visible = false;
+{
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.09, 0.11, 40).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  const dot = new THREE.Mesh(new THREE.CircleGeometry(0.012, 20).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x4f8cff }));
+  reticle.add(ring, dot);
+}
+scene.add(reticle);
+
+let hitTestSource = null, placed = false, xrSession = null;
+const tmpPos = new THREE.Vector3(), tmpQuat = new THREE.Quaternion(), tmpScale = new THREE.Vector3();
+const UP = new THREE.Vector3();
+
+function setMsg(t) { $('msg').textContent = t; }
+
+function faceCamera() {
+  const cam = renderer.xr.getCamera();
+  const cp = new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld);
+  root.rotation.set(0, Math.atan2(cp.x - root.position.x, cp.z - root.position.z), 0);
+}
+
+const controller = renderer.xr.getController(0);
+controller.addEventListener('select', () => {
+  if (!reticle.visible) return;
+  reticle.matrix.decompose(tmpPos, tmpQuat, tmpScale);
+  root.position.copy(tmpPos);
+  if (!placed) { placed = true; root.visible = true; faceCamera(); }
+});
+scene.add(controller);
+
+// taps on overlay buttons must not also trigger XR "select"
+$('overlay').querySelectorAll('.ui').forEach((el) =>
+  el.addEventListener('beforexrselect', (e) => e.preventDefault()));
+
+async function startAR() {
+  try {
+    xrSession = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test'],
+      optionalFeatures: ['dom-overlay'],
+      domOverlay: { root: $('overlay') },
+    });
+  } catch (e) {
+    alert('ARを開始できませんでした: ' + e.message); return;
+  }
+  document.body.classList.add('ar');
+  scene.background = null;
+  previewFloor.visible = false;
+  controls.enabled = false;
+  placed = false; root.visible = false;
+  root.position.set(0, 0, 0); root.rotation.set(0, 0, 0);
+  setMsg('スマホをゆっくり動かして床を認識させてください');
+
+  renderer.xr.setReferenceSpaceType('local');
+  await renderer.xr.setSession(xrSession);
+  const viewerSpace = await xrSession.requestReferenceSpace('viewer');
+  hitTestSource = await xrSession.requestHitTestSource({ space: viewerSpace });
+
+  xrSession.addEventListener('end', () => {
+    hitTestSource?.cancel?.(); hitTestSource = null; xrSession = null;
+    document.body.classList.remove('ar');
+    scene.background = previewBg; previewFloor.visible = true;
+    reticle.visible = false; root.visible = true;
+    root.position.set(0, 0, 0); root.rotation.set(0, 0, 0);
+    controls.enabled = true;
+    syncForm(); rebuild(); onResize();
+  });
+}
+
+function stepInch(dir) {
+  const cur = state.inch;
+  let next = dir > 0 ? STD_SIZES.find((v) => v > cur) : [...STD_SIZES].reverse().find((v) => v < cur);
+  if (next === undefined) next = cur;
+  state.inch = next; rebuild();
+}
+const tap = (id, fn) => $(id).addEventListener('click', fn);
+tap('inchUp', () => stepInch(1));
+tap('inchDown', () => stepInch(-1));
+tap('legUp', () => { if (state.legType !== 'none') { state.leg = Math.min(100, state.leg + 1); rebuild(); } });
+tap('legDown', () => { if (state.legType !== 'none') { state.leg = Math.max(0, state.leg - 1); rebuild(); } });
+tap('rotL', () => { root.rotation.y += THREE.MathUtils.degToRad(15); });
+tap('rotR', () => { root.rotation.y -= THREE.MathUtils.degToRad(15); });
+tap('faceMe', () => { if (placed) faceCamera(); });
+tap('exitAR', () => xrSession?.end());
+
+// ---------- iOS fallback: AR Quick Look via generated USDZ ----------
+async function openQuickLook() {
+  const btn = $('arBtn'); const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'モデル生成中…';
+  try {
+    const model = buildTV(state);
+    const exporter = new USDZExporter();
+    const opts = { quickLookCompatible: true };
+    const buf = exporter.parseAsync
+      ? await exporter.parseAsync(model, opts)
+      : await new Promise((res, rej) => exporter.parse(model, res, rej, opts));
+    disposeTree(model);
+    const url = URL.createObjectURL(new Blob([buf], { type: 'model/vnd.usdz+zip' }));
+    const a = document.createElement('a');
+    a.rel = 'ar';
+    a.href = url + '#allowsContentScaling=0';
+    a.appendChild(document.createElement('img'));
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) {
+    alert('USDZの生成に失敗しました: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+
+async function detectSupport() {
+  const btn = $('arBtn'), sup = $('support');
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let webxr = false;
+  if (navigator.xr && isSecureContext) {
+    try { webxr = await navigator.xr.isSessionSupported('immersive-ar'); } catch {}
+  }
+  if (webxr) {
+    btn.disabled = false; btn.textContent = 'ARで部屋に置いてみる';
+    btn.onclick = startAR;
+    sup.innerHTML = 'AR中: 床（または実物のテレビ台の上）にリングが出たらタップで配置。もう一度タップで移動、下のボタンでサイズ・脚・向きを調整できます。';
+  } else if (isIOS) {
+    btn.disabled = false; btn.textContent = 'ARで見る (iPhone / Quick Look)';
+    btn.onclick = openQuickLook;
+    sup.innerHTML = 'iPhoneのSafariはWebXR ARに未対応のため、AR Quick Look で表示します（サイズ変更はこの画面で行ってから開いてください）。';
+  } else {
+    btn.textContent = 'このブラウザはAR未対応';
+    sup.innerHTML = '<span class="warn">' +
+      (!isSecureContext ? 'HTTPSで開く必要があります。' : 'AndroidのChrome（ARCore対応端末）か、iPhoneのSafariで開いてください。') +
+      '</span> ここでは3Dプレビューのみ使えます。';
+  }
+}
+
+// ---------- loop ----------
+renderer.setAnimationLoop((t, frame) => {
+  if (frame && hitTestSource) {
+    const ref = renderer.xr.getReferenceSpace();
+    const hits = frame.getHitTestResults(hitTestSource);
+    let ok = false;
+    if (hits.length) {
+      const pose = hits[0].getPose(ref);
+      if (pose) {
+        reticle.matrix.fromArray(pose.transform.matrix);
+        reticle.matrix.decompose(tmpPos, tmpQuat, tmpScale);
+        UP.set(0, 1, 0).applyQuaternion(tmpQuat);
+        ok = UP.y > 0.9; // horizontal surfaces only
+      }
+    }
+    reticle.visible = ok;
+    if (!placed) setMsg(ok ? 'リングの位置をタップして配置' : 'スマホをゆっくり動かして床を認識させてください');
+    else setMsg(ok ? 'タップでその位置へ移動' : '配置済み');
+  } else {
+    controls.update();
+  }
+  renderer.render(scene, camera);
+});
+
+syncForm();
+rebuild();
+onResize();
+detectSupport();
+</script>
+</body>
+</html>
