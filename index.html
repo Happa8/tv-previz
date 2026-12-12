@@ -50,6 +50,9 @@
   .arRow button.exit { background:#ff5a5a; color:#fff; }
   .arRow .val { min-width:84px; text-align:center; font-size:15px; font-weight:700; text-shadow:0 1px 3px #000; }
   .arRow .lbl { font-size:12px; opacity:.85; }
+  .arRow .val.sm { min-width:52px; }
+  .arRow button { min-width:42px; }
+  #msg { white-space:normal; max-width:92vw; text-align:center; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -91,11 +94,12 @@
   </div>
 
   <div class="row">
-    <label>仮想テレビ台 <small>0 = 実物の台の上に置く, cm</small></label>
+    <label>台の高さ <small>0 = 置いた面にそのまま, cm</small></label>
     <div class="pair">
       <input type="range" id="standR" min="0" max="80" step="1">
       <input type="number" id="standN" min="0" max="120" step="1" inputmode="numeric">
     </div>
+    <div class="chk" style="margin-top:8px"><input type="checkbox" id="standVisible"><label for="standVisible" style="margin:0">仮想の台を表示 <small style="color:var(--sub)">（オフ = 高さだけ持ち上げる。実物の台が認識されない時は、床に置いて台の実寸を入れる）</small></label></div>
   </div>
 
   <div class="row chk"><input type="checkbox" id="screenOn"><label for="screenOn" style="margin:0">画面を点灯表示</label></div>
@@ -113,8 +117,12 @@
     <div class="arRow">
       <span class="lbl">サイズ</span>
       <button id="inchDown">－</button><span class="val" id="inchVal"></span><button id="inchUp">＋</button>
+    </div>
+    <div class="arRow">
       <span class="lbl">脚</span>
-      <button id="legDown">－</button><span class="val" id="legVal" style="min-width:60px"></span><button id="legUp">＋</button>
+      <button id="legDown">－</button><span class="val sm" id="legVal"></span><button id="legUp">＋</button>
+      <span class="lbl">台</span>
+      <button id="standDown">－</button><span class="val sm" id="standVal"></span><button id="standUp">＋</button>
     </div>
     <div class="arRow">
       <button id="rotL">⟲ 15°</button>
@@ -135,7 +143,7 @@ const $ = (id) => document.getElementById(id);
 // ---------- state ----------
 const STD_SIZES = [24, 32, 40, 43, 48, 50, 55, 58, 65, 70, 75, 77, 83, 85, 98, 100];
 const saved = JSON.parse(localStorage.getItem('tvsim') || 'null');
-const state = Object.assign({ inch: 55, leg: 8, legType: 'feet', stand: 0, screenOn: true }, saved || {});
+const state = Object.assign({ inch: 55, leg: 8, legType: 'feet', stand: 0, standVisible: true, screenOn: true }, saved || {});
 
 function dims(s) {
   const diag = s.inch * 0.0254;
@@ -148,6 +156,20 @@ function dims(s) {
   return { sw, sh, pw, ph, legH, standH, bottom: standH + legH, top: standH + legH + ph };
 }
 const cm = (m) => (m * 100).toFixed(1);
+
+// AR surface tracking: lowest horizontal surface seen = floor estimate
+let floorY = null, reticleY = null, placedY = null;
+function updateArDims() {
+  const d = dims(state);
+  let html = `幅 ${cm(d.pw)}cm ／ 画面下端 ${cm(d.bottom)}cm ／ 上端 ${cm(d.top)}cm <small>(置いた面から)</small>`;
+  const fromFloor = (y) => Math.max(0, Math.round((y - floorY) * 100));
+  if (floorY !== null && reticleY !== null) html += `<br>リング位置: 床から約 <b>${fromFloor(reticleY)}cm</b>`;
+  if (floorY !== null && placedY !== null) {
+    const base = placedY - floorY;
+    html += `<br>置いた面: 床から約 <b>${fromFloor(placedY)}cm</b> → 画面下端は床から約 <b>${Math.round((base + d.bottom) * 100)}cm</b>`;
+  }
+  $('arDims').innerHTML = html;
+}
 
 // ---------- three.js ----------
 const view = $('view');
@@ -229,7 +251,7 @@ function buildTV(s) {
   };
 
   // virtual TV stand
-  if (d.standH > 0) box(Math.max(d.pw + 0.2, 0.6), d.standH, 0.42, wood, 0, d.standH / 2, -0.06);
+  if (d.standH > 0 && s.standVisible) box(Math.max(d.pw + 0.2, 0.6), d.standH, 0.42, wood, 0, d.standH / 2, -0.06);
 
   // legs
   const b = d.standH, lh = d.legH;
@@ -276,10 +298,11 @@ function rebuild() {
     `画面: <b>${cm(d.sw)} × ${cm(d.sh)} cm</b><br>` +
     `本体(外寸): <b>幅 ${cm(d.pw)} × 高さ ${cm(d.ph)} cm</b>（目安）<br>` +
     `画面下端の高さ: <b>${cm(d.bottom)} cm</b>　上端: <b>${cm(d.top)} cm</b>` +
-    (d.standH > 0 ? '<br><span style="font-size:11px">※ 高さは床からの値（仮想テレビ台込み）</span>' : '<br><span style="font-size:11px">※ 高さは置いた面からの値</span>');
+    (d.standH > 0 ? '<br><span style="font-size:11px">※ 高さは置いた面（床）からの値（台の高さ込み）</span>' : '<br><span style="font-size:11px">※ 高さは置いた面からの値</span>');
   $('inchVal').textContent = `${state.inch}型`;
   $('legVal').textContent = state.legType === 'none' ? '—' : `${state.leg}cm`;
-  $('arDims').innerHTML = `幅 ${cm(d.pw)}cm ／ 下端 ${cm(d.bottom)}cm ／ 上端 ${cm(d.top)}cm`;
+  $('standVal').textContent = `${state.stand}cm`;
+  updateArDims();
   if (!renderer.xr.isPresenting) {
     // keep the whole TV in frame in the preview
     const target = new THREE.Vector3(0, (d.bottom + d.top) / 2, 0);
@@ -307,6 +330,7 @@ function syncForm() {
   $('legR').value = state.leg; $('legN').value = state.leg;
   $('standR').value = state.stand; $('standN').value = state.stand;
   $('screenOn').checked = state.screenOn;
+  $('standVisible').checked = state.standVisible;
   document.querySelectorAll('#legType button').forEach((b) => b.classList.toggle('on', b.dataset.v === state.legType));
   $('legR').disabled = $('legN').disabled = state.legType === 'none';
 }
@@ -314,6 +338,7 @@ bindPair('inchR', 'inchN', 'inch', 20, 120);
 bindPair('legR', 'legN', 'leg', 0, 100);
 bindPair('standR', 'standN', 'stand', 0, 120);
 $('screenOn').addEventListener('change', (e) => { state.screenOn = e.target.checked; rebuild(); });
+$('standVisible').addEventListener('change', (e) => { state.standVisible = e.target.checked; rebuild(); });
 document.querySelectorAll('#legType button').forEach((b) =>
   b.addEventListener('click', () => { state.legType = b.dataset.v; syncForm(); rebuild(); }));
 
@@ -355,7 +380,9 @@ controller.addEventListener('select', () => {
   if (!reticle.visible) return;
   reticle.matrix.decompose(tmpPos, tmpQuat, tmpScale);
   root.position.copy(tmpPos);
+  placedY = tmpPos.y;
   if (!placed) { placed = true; root.visible = true; faceCamera(); }
+  updateArDims();
 });
 scene.add(controller);
 
@@ -378,6 +405,7 @@ async function startAR() {
   previewFloor.visible = false;
   controls.enabled = false;
   placed = false; root.visible = false;
+  floorY = reticleY = placedY = null;
   root.position.set(0, 0, 0); root.rotation.set(0, 0, 0);
   setMsg('スマホをゆっくり動かして床を認識させてください');
 
@@ -408,6 +436,8 @@ tap('inchUp', () => stepInch(1));
 tap('inchDown', () => stepInch(-1));
 tap('legUp', () => { if (state.legType !== 'none') { state.leg = Math.min(100, state.leg + 1); rebuild(); } });
 tap('legDown', () => { if (state.legType !== 'none') { state.leg = Math.max(0, state.leg - 1); rebuild(); } });
+tap('standUp', () => { state.stand = Math.min(120, state.stand + 1); rebuild(); });
+tap('standDown', () => { state.stand = Math.max(0, state.stand - 1); rebuild(); });
 tap('rotL', () => { root.rotation.y += THREE.MathUtils.degToRad(15); });
 tap('rotR', () => { root.rotation.y -= THREE.MathUtils.degToRad(15); });
 tap('faceMe', () => { if (placed) faceCamera(); });
@@ -477,7 +507,16 @@ renderer.setAnimationLoop((t, frame) => {
       }
     }
     reticle.visible = ok;
-    if (!placed) setMsg(ok ? 'リングの位置をタップして配置' : 'スマホをゆっくり動かして床を認識させてください');
+    const prevR = reticleY;
+    if (ok) {
+      reticleY = tmpPos.y;
+      if (floorY === null || reticleY < floorY) floorY = reticleY;
+    } else reticleY = null;
+    if (prevR === null || reticleY === null || Math.abs(prevR - reticleY) > 0.005) updateArDims();
+    const onFloor = ok && reticleY - floorY < 0.1;
+    if (!placed) setMsg(!ok ? 'スマホをゆっくり動かして床を認識させてください'
+      : onFloor ? 'タップで配置（台の上なら天板を近くで映し、リングが台の高さに乗るまで待つ）'
+      : 'リングの位置をタップして配置');
     else setMsg(ok ? 'タップでその位置へ移動' : '配置済み');
   } else {
     controls.update();
