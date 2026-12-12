@@ -99,6 +99,11 @@
       <input type="range" id="standR" min="0" max="80" step="1">
       <input type="number" id="standN" min="0" max="120" step="1" inputmode="numeric">
     </div>
+    <label style="margin-top:10px">台の奥行き <small>cm</small></label>
+    <div class="pair">
+      <input type="range" id="sdepR" min="20" max="80" step="1">
+      <input type="number" id="sdepN" min="10" max="120" step="1" inputmode="numeric">
+    </div>
     <div class="chk" style="margin-top:8px"><input type="checkbox" id="standVisible"><label for="standVisible" style="margin:0">仮想の台を表示 <small style="color:var(--sub)">（オフ = 高さだけ持ち上げる。実物の台が認識されない時は、床に置いて台の実寸を入れる）</small></label></div>
   </div>
 
@@ -143,7 +148,7 @@ const $ = (id) => document.getElementById(id);
 // ---------- state ----------
 const STD_SIZES = [24, 32, 40, 43, 48, 50, 55, 58, 65, 70, 75, 77, 83, 85, 98, 100];
 const saved = JSON.parse(localStorage.getItem('tvsim') || 'null');
-const state = Object.assign({ inch: 55, leg: 8, legType: 'feet', stand: 0, standVisible: true, screenOn: true }, saved || {});
+const state = Object.assign({ inch: 55, leg: 8, legType: 'feet', stand: 0, standDepth: 42, standVisible: true, screenOn: true }, saved || {});
 
 function dims(s) {
   const diag = s.inch * 0.0254;
@@ -239,6 +244,10 @@ function screenTexture(s, d) {
   return t;
 }
 
+const FOOT_DEPTH = { feet: 0.24, center: 0.26 }; // stand base depth (m)
+const TV_DEPTH = 0.025 + 0.035;                    // panel + back box (m)
+const footDepth = (s) => (s.legType === 'none' || s.leg <= 0 ? TV_DEPTH : FOOT_DEPTH[s.legType]);
+
 function buildTV(s) {
   const d = dims(s);
   const g = new THREE.Group();
@@ -251,7 +260,7 @@ function buildTV(s) {
   };
 
   // virtual TV stand
-  if (d.standH > 0 && s.standVisible) box(Math.max(d.pw + 0.2, 0.6), d.standH, 0.42, wood, 0, d.standH / 2, -0.06);
+  if (d.standH > 0 && s.standVisible) box(Math.max(d.pw + 0.2, 0.6), d.standH, s.standDepth / 100, wood, 0, d.standH / 2, 0);
 
   // legs
   const b = d.standH, lh = d.legH;
@@ -259,11 +268,11 @@ function buildTV(s) {
     for (const sx of [-1, 1]) {
       const x = sx * d.pw * 0.38;
       box(0.03, lh + 0.06, 0.018, metal, x, b + (lh + 0.06) / 2, 0);
-      box(0.05, 0.012, 0.24, metal, x, b + 0.006, 0.02);
+      box(0.05, 0.012, FOOT_DEPTH.feet, metal, x, b + 0.006, 0);
     }
   } else if (s.legType === 'center' && lh > 0.001) {
     box(0.09, lh + 0.12, 0.03, metal, 0, b + (lh + 0.12) / 2, -0.035);
-    box(Math.min(d.pw * 0.42, 0.65), 0.012, 0.26, metal, 0, b + 0.006, 0);
+    box(Math.min(d.pw * 0.42, 0.65), 0.012, FOOT_DEPTH.center, metal, 0, b + 0.006, 0);
   }
 
   // panel
@@ -297,7 +306,10 @@ function rebuild() {
   $('dims').innerHTML =
     `画面: <b>${cm(d.sw)} × ${cm(d.sh)} cm</b><br>` +
     `本体(外寸): <b>幅 ${cm(d.pw)} × 高さ ${cm(d.ph)} cm</b>（目安）<br>` +
-    `画面下端の高さ: <b>${cm(d.bottom)} cm</b>　上端: <b>${cm(d.top)} cm</b>` +
+    `画面下端の高さ: <b>${cm(d.bottom)} cm</b>　上端: <b>${cm(d.top)} cm</b><br>` +
+    `設置に必要な奥行き: <b>約 ${cm(footDepth(state))} cm</b>` +
+    (state.stand > 0 ? `（台 ${state.standDepth} cm` +
+      (footDepth(state) > state.standDepth / 100 ? ' → <span class="warn">脚が台からはみ出します</span>）' : ' → OK）') : '') +
     (d.standH > 0 ? '<br><span style="font-size:11px">※ 高さは置いた面（床）からの値（台の高さ込み）</span>' : '<br><span style="font-size:11px">※ 高さは置いた面からの値</span>');
   $('inchVal').textContent = `${state.inch}型`;
   $('legVal').textContent = state.legType === 'none' ? '—' : `${state.leg}cm`;
@@ -331,12 +343,14 @@ function syncForm() {
   $('standR').value = state.stand; $('standN').value = state.stand;
   $('screenOn').checked = state.screenOn;
   $('standVisible').checked = state.standVisible;
+  $('sdepR').value = state.standDepth; $('sdepN').value = state.standDepth;
   document.querySelectorAll('#legType button').forEach((b) => b.classList.toggle('on', b.dataset.v === state.legType));
   $('legR').disabled = $('legN').disabled = state.legType === 'none';
 }
 bindPair('inchR', 'inchN', 'inch', 20, 120);
 bindPair('legR', 'legN', 'leg', 0, 100);
 bindPair('standR', 'standN', 'stand', 0, 120);
+bindPair('sdepR', 'sdepN', 'standDepth', 10, 120);
 $('screenOn').addEventListener('change', (e) => { state.screenOn = e.target.checked; rebuild(); });
 $('standVisible').addEventListener('change', (e) => { state.standVisible = e.target.checked; rebuild(); });
 document.querySelectorAll('#legType button').forEach((b) =>
